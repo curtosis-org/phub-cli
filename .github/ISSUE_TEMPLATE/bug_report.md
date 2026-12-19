@@ -6,30 +6,30 @@ labels: bug
 assignees: ''
 ---
 
-## Description
-A clear and concise description of what the bug is.
+## What went wrong?
 
-## Steps to Reproduce
-1. Run `phub-cli`
-2. Select option ...
-3. Choose video ...
-4. See error
+Describe what you expected and what happened instead.
 
-## Expected Behavior
-What you expected to happen.
+## Steps to reproduce
 
-## Actual Behavior
-What actually happened.
+1. Start `phub-cli` and describe how you opened it.
+2. List the menu options, keys or clicks that trigger the problem.
+3. Include the page number or error message if relevant.
 
-## System Information
-- OS:
-- Shell:
-- mpv version:
-- yt-dlp version:
-- Python version:
+## Environment
 
-## Logs / Output
-Paste relevant terminal output here.
+- Operating system and version
+- Shell and version
+- Terminal name and version (if Kitty opened automatically, include both terminals)
+- Results view (thumbnail gallery or text list)
+- Playback mode, if relevant (mpv window, Kitty graphics or text)
+- Versions from `mpv --version`, `yt-dlp --version` and `python3 --version`
+
+## Terminal output
+
+This report is public. Remove cookies, tokens, private URLs, search terms and
+personal details before pasting output or attaching screenshots.
 
 ```text
-(paste logs here)
+Paste the relevant error message here.
+```
