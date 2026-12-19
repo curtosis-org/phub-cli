@@ -1,80 +1,62 @@
 #!/usr/bin/env bash
+set -e
 
-# Require root
-if [ "$EUID" -ne 0 ]; then
-  echo "Please run as root (sudo ./install.sh)"
-  exit 1
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+install_prefix=${PHUBCLI_PREFIX:-${PREFIX:-/usr/local}}
+install_prefix=${install_prefix%/}
+if [[ $install_prefix != /* ]]; then
+    printf '%s\n' 'The install prefix must be an absolute path other than /.' >&2
+    exit 1
+fi
+if [[ $install_prefix == /usr/local && $EUID != 0 ]]; then
+    printf '%s\n' 'Run sudo bash install.sh, or set PHUBCLI_PREFIX to a writable directory.' >&2
+    exit 1
 fi
 
-PREFIX="/usr/local"
-BIN="$PREFIX/bin"
-SHARE="$PREFIX/share/phub-cli"
-
-echo "▶ Installing phub-cli"
-
-#dependency checks
-deps=(bash mpv fzf yt-dlp python3)
-for d in "${deps[@]}"; do
-  if ! command -v "$d" >/dev/null; then
-    echo "❌ Missing dependency: $d"
-    exit 1
-  fi
+for dependency in curl fzf jq mpv python3 yt-dlp; do
+    if ! command -v "$dependency" >/dev/null; then
+        printf 'Missing dependency: %s\n' "$dependency" >&2
+        exit 1
+    fi
+done
+for module in bs4 requests; do
+    if ! python3 -c "import $module" >/dev/null 2>&1; then
+        printf 'Missing Python dependency: %s\n' "$module" >&2
+        exit 1
+    fi
 done
 
-#dependency checks
-if ! python3 - <<EOF >/dev/null 2>&1; then
-import bs4
-EOF
-  echo "❌ Missing python dependency: beautifulsoup4"
-  echo "   Arch: sudo pacman -S python-beautifulsoup4"
-  echo "   Debian/Ubuntu: sudo apt install python3-bs4"
-  exit 1
+bin_dir=$install_prefix/bin
+share_dir=$install_prefix/share/phub-cli
+mkdir -p -- "$bin_dir" "$share_dir/modules"
+
+lock_dir=$share_dir/.install-lock
+if ! mkdir -- "$lock_dir"; then
+    printf 'Could not acquire the install lock at %s.\n' "$lock_dir" >&2
+    exit 1
 fi
+trap 'rm -rf -- "$lock_dir"' EXIT
+trap 'exit 1' HUP INT TERM
 
-#dependency check : curl_cffi
-if ! python3 - <<EOF >/dev/null 2>&1; then
-import curl_cffi
-EOF
-  echo "❌ Missing python dependency: curl_cffi"
-  echo "   Install: pip install curl_cffi --break-system-packages"
-  exit 1
+install -m 755 -- phub-cli modules/*.sh modules/search.py modules/videos.py "$lock_dir/"
+install -m 644 -- modules/results.py modules/browser.py modules/gallery.py \
+    modules/thumbnails.py modules/screen.py modules/menu.py modules/query.py "$lock_dir/"
+if command -v termux-fix-shebang >/dev/null; then
+    termux-fix-shebang "$lock_dir/phub-cli"
 fi
-
-# --- Install files ---
-echo "▶ Creating directories"
-mkdir -p "$BIN"
-mkdir -p "$SHARE"
-
-echo "▶ Copying modules"
-rm -rf "$SHARE/modules"
-cp -r modules "$SHARE/"
-
-echo "▶ Installing binary"
-cp phub-cli "$BIN/phub-cli"
-
-echo "▶ Patching module path"
-#sed -i "s|^DIR=.*|DIR=\"$SHARE\"|" "$BIN/phub-cli"
-if sed --version >/dev/null 2>&1; then
-  # GNU sed
-  sed -i "s|^DIR=.*|DIR=\"$SHARE\"|" "$BIN/phub-cli"
-else
-  # BSD sed (macOS)
-  sed -i '' "s|^DIR=.*|DIR=\"$SHARE\"|" "$BIN/phub-cli"
+if ! python3 -c 'from PIL import Image, ImageOps' 2>/dev/null; then
+    printf '%s\n' 'Install Python Pillow for thumbnail previews. Text browsing is available.' >&2
 fi
-
-echo "▶ Setting permissions"
-chmod +x "$BIN/phub-cli"
-chmod +x "$SHARE/modules/"*.sh
-chmod +x "$SHARE/modules/"*.py
-
-# Save version hash for update checks
-echo "▶ Saving version info"
-if command -v git >/dev/null && [ -d ".git" ]; then
-    git rev-parse HEAD > "$SHARE/.version"
-else
-    echo "unknown" > "$SHARE/.version"
+version=unknown
+if [[ -e .git ]] && command -v git >/dev/null; then
+    version=$(git rev-parse --verify HEAD) || version=unknown
 fi
+printf '%s\n' "$version" > "$lock_dir/.version"
 
-echo
-echo "✅ phub-cli installed successfully"
-echo "▶ Run it with: phub-cli"
+# Install the shared Python module before the scripts that import it.
+mv -f -- "$lock_dir/results.py" "$share_dir/modules/"
+mv -f -- "$lock_dir/"*.sh "$lock_dir/"*.py "$share_dir/modules/"
+mv -f -- "$lock_dir/phub-cli" "$share_dir/phub-cli"
+ln -sfn -- "$share_dir/phub-cli" "$bin_dir/phub-cli"
+mv -f -- "$lock_dir/.version" "$share_dir/.version"
+printf 'Installed phub-cli at %s.\n' "$bin_dir/phub-cli"

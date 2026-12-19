@@ -1,381 +1,145 @@
 #!/usr/bin/env bash
 
-exec </dev/tty
+if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+    printf '%s\n' 'Usage: phub-cli [--] [search query]' \
+        'With a search query, open search results before the home menu.'
+    exit 0
+fi
+[[ ${1:-} == -- ]] && shift
 
-# Resolve script directory (handles symlinks)
-SCRIPT="$0"
-while [ -L "$SCRIPT" ]; do
-    SCRIPT_DIR="$(cd -P "$(dirname "$SCRIPT")" && pwd)"
-    SCRIPT="$(readlink "$SCRIPT")"
-    [[ "$SCRIPT" != /* ]] && SCRIPT="$SCRIPT_DIR/$SCRIPT"
+if ! { exec </dev/tty; } 2>/dev/null; then
+    printf '%s\n' 'phub-cli requires an interactive terminal.' >&2
+    exit 1
+fi
+
+# Resolve the installed launcher symlink and find its modules.
+SCRIPT=$0
+while [[ -L $SCRIPT ]]; do
+    SCRIPT_DIR=$(cd -P -- "$(dirname -- "$SCRIPT")" && pwd) || exit 1
+    SCRIPT=$(readlink "$SCRIPT") || exit 1
+    [[ $SCRIPT == /* ]] || SCRIPT=$SCRIPT_DIR/$SCRIPT
 done
-DIR="$(cd -P "$(dirname "$SCRIPT")" && pwd)"
+DIR=$(cd -P -- "$(dirname -- "$SCRIPT")" && pwd) || exit 1
 
-source "$DIR/modules/categories.sh"
-source "$DIR/modules/player.sh"
-source "$DIR/modules/ui.sh"
-source "$DIR/modules/updater.sh"
+# VTE-based terminals (including Ptyxis) lack Kitty's inline image protocol.
+# Keep the caller's desktop and terminal preferences outside this window.
+if [[ ${PHUBCLI_KITTY:-auto} != 0 && ${PHUBCLI_THUMBNAILS:-1} != 0 &&
+      -z ${KITTY_WINDOW_ID:-} && ${TERM:-} != xterm-kitty && -t 1 &&
+      -z ${SSH_CONNECTION:-} && -z ${TMUX:-} && -z ${STY:-} &&
+      ( -n ${VTE_VERSION:-} || ${PHUBCLI_KITTY:-auto} == 1 ) &&
+      ( -n ${DISPLAY:-} || -n ${WAYLAND_DISPLAY:-} ) ]] && command -v kitty >/dev/null; then
+    if kitty --title phub-cli --session none \
+        -o remember_window_size=no -o initial_window_width=132c -o initial_window_height=42c \
+        -o background='#101114' -o foreground='#f3efe9' -o window_padding_width=10 \
+        -o background_opacity=1 -o cursor='#ffaf5f' \
+        env PHUBCLI_KITTY=0 bash "$DIR/phub-cli" "$@"; then
+        exit 0
+    fi
+    printf '%s\n' 'Kitty could not open. Continuing in this terminal.' >&2
+fi
 
-command -v fzf >/dev/null || { echo "fzf not installed"; exit 1; }
-command -v mpv >/dev/null || { echo "mpv not installed"; exit 1; }
-command -v yt-dlp >/dev/null || { echo "yt-dlp not installed"; exit 1; }
+source "$DIR/modules/categories.sh" || exit 1
+source "$DIR/modules/ui.sh" || exit 1
+source "$DIR/modules/updater.sh" || exit 1
 
-PHUBCLI_FZF_THEME=${PHUBCLI_FZF_THEME:-1}
-PHUBCLI_FZF_OPTS=()
-if [ "${PHUBCLI_FZF_THEME}" = "1" ]; then
-    PHUBCLI_FZF_OPTS=(
-        --pointer='❯'
-        --marker='❤'
-        --prompt='❯ '
-        --color='fg:#c0c0c0,bg:-1,hl:#ff005f,fg+:#ffffff,bg+:-1,hl+:#ff5fd7,info:#ffaf00,prompt:#ff5fd7,pointer:#ff005f,marker:#ff5fd7,spinner:#ffaf00,header:#ff5fd7,border:#ff005f'
+for dependency in curl fzf jq mpv python3 yt-dlp; do
+    if ! command -v "$dependency" >/dev/null; then
+        printf 'Missing dependency: %s\n' "$dependency" >&2
+        exit 1
+    fi
+done
+
+FZF_OPTIONS=(--height=100% --layout=reverse --cycle --no-multi --info=inline '--margin=1,2')
+if [[ -n ${NO_COLOR+x} ]]; then
+    FZF_OPTIONS+=(--color=bw)
+elif [[ ${PHUBCLI_FZF_THEME:-1} == 1 ]]; then
+    FZF_OPTIONS+=(
+        --pointer='›'
+        --color='fg:#d2cfcb,bg:-1,fg+:#fcf1e4,bg+:#312820,hl:#e0a76e,hl+:#ffc98f,info:#a39b92,prompt:#ffc087,pointer:#ffc087,header:#a39b92,border:#59514a'
     )
 fi
 
-# Check for updates in background
-check_for_update &
-UPDATE_CHECK_PID=$!
-
-while true; do
-    # Collect update check result if still running
-    if [ -n "$UPDATE_CHECK_PID" ]; then
-        wait "$UPDATE_CHECK_PID" 2>/dev/null
-        UPDATE_CHECK_PID=""
-    fi
-
-    clear
-    show_home
-
-    read -r -p "Select option: " choice </dev/tty
-
-    case "$choice" in
-
-    #categ
-    1)
-        if ! categories=$(get_categories); then
-            read -r -p "Press Enter to return to menu..." _ </dev/tty
-            continue
-        fi
-
-        category=$(printf '%s\n' "$categories" | fzf "${PHUBCLI_FZF_OPTS[@]}" \
-            --prompt="Category ❯ " \
-            --height=100% \
-            --border \
-            --layout=reverse \
-            --cycle \
-            --delimiter="|" \
-            --with-nth=2)
-
-        [ -z "$category" ] && continue
-
-        cid=$(echo "$category" | awk -F'|' '{print $1}')
-        page=1
-
-        #res
-        while true; do
-            # Build list with pagination
-            video_list=$("$DIR/modules/videos.py" "$cid" "$page")
-
-            # Add navigation options
-            nav_options=""
-            [ "$page" -gt 1 ] && nav_options="PREV|<<< Previous page\n"
-            nav_options="${nav_options}NEXT|>>> Next page"
-
-            video=$(printf "%s\n%b" "$video_list" "$nav_options" | fzf "${PHUBCLI_FZF_OPTS[@]}" \
-                --prompt="Video (page $page) ❯ " \
-                --height=100% \
-                --border \
-                --layout=reverse \
-                --cycle \
-                --delimiter="|" \
-                --with-nth=2 \
-                --preview='echo {} | cut -d"|" -f2' \
-                --preview-window=down:4:wrap)
-
-            [ -z "$video" ] && break
-
-            viewkey=$(echo "$video" | awk -F'|' '{print $1}')
-
-            # Handle pagination
-            if [ "$viewkey" = "NEXT" ]; then
-                ((page++))
-                continue
-            elif [ "$viewkey" = "PREV" ]; then
-                ((page--))
-                [ "$page" -lt 1 ] && page=1
-                continue
-            fi
-
-            #pre-play menu
-            while true; do
-                clear
-                pre_action=$(pre_play_menu)
-
-                case "$pre_action" in
-                    1)
-                        # Watch video
-                        while true; do
-                            if ! play_video "$viewkey"; then
-                                echo "❌ Video unavailable"
-                                sleep 1
-                                break
-                            fi
-
-                            clear
-                            action=$(post_play_menu)
-
-                            case "$action" in
-                                1)
-                                    continue
-                                    ;;
-                                2)
-                                    break
-                                    ;;
-                                3)
-                                    nav="home"
-                                    break
-                                    ;;
-                                q|Q)
-                                    clear
-                                    exit 0
-                                    ;;
-                                *)
-                                    continue
-                                    ;;
-                            esac
-                        done
-                        [ "$nav" = "home" ] && break
-                        break
-                        ;;
-                    2)
-                        # Download video
-                        while true; do
-                            clear
-                            quality=$(quality_menu)
-
-                            case "$quality" in
-                                1|2|3|4)
-                                    if download_video "$viewkey" "$quality"; then
-                                        clear
-                                        dl_action=$(post_download_menu)
-
-                                        case "$dl_action" in
-                                            1)
-                                                continue
-                                                ;;
-                                            2)
-                                                break
-                                                ;;
-                                            3)
-                                                nav="home"
-                                                break
-                                                ;;
-                                            q|Q)
-                                                clear
-                                                exit 0
-                                                ;;
-                                            *)
-                                                continue
-                                                ;;
-                                        esac
-                                    else
-                                        break
-                                    fi
-                                    ;;
-                                b|B)
-                                    break
-                                    ;;
-                                *)
-                                    continue
-                                    ;;
-                            esac
-                        done
-                        [ "$nav" = "home" ] && break
-                        break
-                        ;;
-                    3)
-                        # Open in browser
-                        open_in_browser "$viewkey"
-                        continue
-                        ;;
-                    b|B)
-                        break
-                        ;;
-                    *)
-                        continue
-                        ;;
-                esac
-            done
-
-            #back
-            if [ "$nav" = "home" ]; then
-                nav=""
-                break
-            fi
-        done
-        ;;
-
-    #Search
-    2)
-        read -r -p "Search query: " query </dev/tty
-        [ -z "$query" ] && continue
-        page=1
-
-        while true; do
-            # Build list with pagination
-            video_list=$("$DIR/modules/search.py" "$query" "$page")
-
-            # Add navigation options
-            nav_options=""
-            [ "$page" -gt 1 ] && nav_options="PREV|<<< Previous page\n"
-            nav_options="${nav_options}NEXT|>>> Next page"
-
-            video=$(printf "%s\n%b" "$video_list" "$nav_options" | fzf "${PHUBCLI_FZF_OPTS[@]}" \
-                --prompt="Search (page $page) ❯ " \
-                --height=100% \
-                --border \
-                --layout=reverse \
-                --cycle \
-                --delimiter="|" \
-                --with-nth=2 \
-                --preview='echo {} | cut -d"|" -f2' \
-                --preview-window=down:4:wrap)
-
-            [ -z "$video" ] && break
-
-            viewkey=$(echo "$video" | awk -F'|' '{print $1}')
-
-            # Handle pagination
-            if [ "$viewkey" = "NEXT" ]; then
-                ((page++))
-                continue
-            elif [ "$viewkey" = "PREV" ]; then
-                ((page--))
-                [ "$page" -lt 1 ] && page=1
-                continue
-            fi
-
-            #pre-play menu
-            while true; do
-                clear
-                pre_action=$(pre_play_menu)
-
-                case "$pre_action" in
-                    1)
-                        # Watch video
-                        while true; do
-                            if ! play_video "$viewkey"; then
-                                echo "❌ Video unavailable"
-                                sleep 1
-                                break
-                            fi
-
-                            clear
-                            action=$(post_play_menu)
-
-                            case "$action" in
-                                1)
-                                    continue
-                                    ;;
-                                2)
-                                    break
-                                    ;;
-                                3)
-                                    nav="home"
-                                    break
-                                    ;;
-                                q|Q)
-                                    clear
-                                    exit 0
-                                    ;;
-                                *)
-                                    continue
-                                    ;;
-                            esac
-                        done
-                        [ "$nav" = "home" ] && break
-                        break
-                        ;;
-                    2)
-                        # Download video
-                        while true; do
-                            clear
-                            quality=$(quality_menu)
-
-                            case "$quality" in
-                                1|2|3|4)
-                                    if download_video "$viewkey" "$quality"; then
-                                        clear
-                                        dl_action=$(post_download_menu)
-
-                                        case "$dl_action" in
-                                            1)
-                                                continue
-                                                ;;
-                                            2)
-                                                break
-                                                ;;
-                                            3)
-                                                nav="home"
-                                                break
-                                                ;;
-                                            q|Q)
-                                                clear
-                                                exit 0
-                                                ;;
-                                            *)
-                                                continue
-                                                ;;
-                                        esac
-                                    else
-                                        break
-                                    fi
-                                    ;;
-                                b|B)
-                                    break
-                                    ;;
-                                *)
-                                    continue
-                                    ;;
-                            esac
-                        done
-                        [ "$nav" = "home" ] && break
-                        break
-                        ;;
-                    3)
-                        # Open in browser
-                        open_in_browser "$viewkey"
-                        continue
-                        ;;
-                    b|B)
-                        break
-                        ;;
-                    *)
-                        continue
-                        ;;
-                esac
-            done
-
-            if [ "$nav" = "home" ]; then
-                nav=""
-                break
-            fi
-        done
-        ;;
-
-    #Update
-    u|U)
-        clear
-        do_update
-        ;;
-
-    #Quit
-    q|Q)
+show_results() {
+    python3 "$DIR/modules/browser.py" "$@" "${FZF_OPTIONS[@]}"
+    if [[ $? == 10 ]]; then
         clear
         exit 0
-        ;;
+    fi
+}
 
-    *)
-        continue
-        ;;
+SEARCH_HISTORY=()
+
+read_search_query() {
+    local selection status=0 query
+    if [[ -n ${KITTY_WINDOW_ID:-} || ${TERM:-} == xterm-kitty ]]; then
+        python3 "$DIR/modules/query.py" "${SEARCH_HISTORY[@]}" 3>&1 >/dev/tty </dev/tty
+        return
+    fi
+    if (( ${#SEARCH_HISTORY[@]} == 0 )); then
+        IFS= read -r -p 'Search query: ' query </dev/tty || return 1
+    else
+        selection=$(printf '%s\n' "${SEARCH_HISTORY[@]}" | fzf "${FZF_OPTIONS[@]}" \
+            --no-sort --print-query --prompt='Search query ❯ ' --bind='alt-enter:print-query' \
+            --header='Enter selects a suggestion. Alt-Enter searches the text you typed.') || status=$?
+        [[ $status == 0 || $status == 1 ]] || return 1
+        query=${selection##*$'\n'}
+    fi
+    printf '%s\n' "$query"
+}
+
+search_videos() {
+    local query=$1 previous
+    local -a updated_history=("$query")
+    [[ $query == *[![:space:]]* ]] || return
+    for previous in ${SEARCH_HISTORY[@]+"${SEARCH_HISTORY[@]}"}; do
+        [[ $previous == "$query" ]] || updated_history+=("$previous")
+    done
+    SEARCH_HISTORY=("${updated_history[@]}")
+    show_results Search search "$query"
+}
+
+PHUBCLI_UPDATE_AVAILABLE=0
+update_check_pending=1
+exec 3< <(check_for_update && printf '1\n')
+
+if (( $# > 0 )); then
+    search_videos "$*"
+fi
+
+while :; do
+    if [[ $update_check_pending == 1 ]] && read -r -t 0 -u 3; then
+        read -r -u 3 PHUBCLI_UPDATE_AVAILABLE || PHUBCLI_UPDATE_AVAILABLE=0
+        exec 3<&-
+        update_check_pending=0
+    fi
+    clear
+    choice=$(show_home) || exit 0
+
+    case "$choice" in
+        1)
+            printf '%sLoading categories…%s\n' "$UI_MUTED" "$UI_RESET"
+            if ! categories=$(get_categories); then
+                pause_menu
+            elif [[ -z $categories ]]; then
+                pause_menu 'No categories found.'
+            elif category=$(printf '%s\n' "$categories" | fzf "${FZF_OPTIONS[@]}" \
+                --border=rounded --padding=1,2 --header='↑↓  Navigate    Enter  Browse    Esc  Home' \
+                --prompt='Category ❯ ' --delimiter='|' --with-nth=2..); then
+                show_results "${category#*|}" category "$category"
+            fi
+            ;;
+        2)
+            if query=$(read_search_query); then
+                search_videos "$query"
+            fi
+            ;;
+        u|U)
+            clear
+            if do_update; then
+                exit 0
+            fi
+            pause_menu
+            ;;
+        q|Q) clear; exit 0 ;;
     esac
 done

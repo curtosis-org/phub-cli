@@ -1,198 +1,141 @@
 #!/usr/bin/env bash
 
-#importing colors
-DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source "$DIR/modules/ui.sh"
-
-#spinner 
-spinner() {
-    local pid=$1
-    local delay=0.1
-    local spinstr='|/-\'
-
-    while kill -0 "$pid" 2>/dev/null; do
-        for i in $(seq 0 3); do
-            printf "\r   ${HOT_PINK}%s${NC} Fetching stream... " "${spinstr:$i:1}" > /dev/tty
-            sleep "$delay"
-        done
-    done
-    printf "\r" > /dev/tty
-}
-
 play_video() {
-    viewkey="$1"
-    page_url="https://www.pornhub.com/view_video.php?viewkey=$viewkey"
-
-    start_time=$(date +%s)
-
-    #pre play
-    clear
-
-    messages=(
-        "🔥 Preparing your video..."
-        "💋 Unwrapping forbidden packets..."
-        "💭 Please wait, lust takes time..."
-        "😈 Negotiating with the content gods..."
-        "📡 Tapping into the pleasure servers..."
-        "🧠 Calibrating dopamine receptors..."
-        "🍑 Warming up the pixels..."
-        "🔓 Bypassing moral firewalls..."
-        "💦 Hydrating the stream pipeline..."
-        "📦 Extracting premium sensations..."
-        "🕯 Lighting candles in the data center..."
-        "🎥 Aligning sinful frames..."
+    local viewkey=$1 mode=${2:-window}
+    local -a player=(mpv)
+    local -a options=(
+        --profile=fast
+        --hwdec=auto
+        --cache=yes
+        --cache-secs=10
+        --ytdl-format='bestvideo[height<=1080]+bestaudio/best'
     )
-    pick1=${messages[RANDOM % ${#messages[@]}]}
-    pick2=${messages[RANDOM % ${#messages[@]}]}
-    pick3=${messages[RANDOM % ${#messages[@]}]}
 
-    echo "" > /dev/tty
-    echo -e "  ${HOT_PINK}$pick1${NC}" > /dev/tty
-    sleep 0.3
-    echo -e "  ${PINK}$pick2${NC}" > /dev/tty
-    sleep 0.3
-    echo -e "  ${ROSE}$pick3${NC}" > /dev/tty
-    echo "" > /dev/tty
+    if [[ -n ${PHUBCLI_COOKIES_FROM_BROWSER:-} ]]; then
+        options+=("--ytdl-raw-options-append=cookies-from-browser=$PHUBCLI_COOKIES_FROM_BROWSER")
+    fi
+    if [[ $mode == terminal || $mode == text || ( -n ${TERMUX_VERSION:-} && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} ) ]]; then
+        player=(env CACA_DRIVER=ncurses mpv)
+        if [[ $mode == terminal && ( -n ${KITTY_WINDOW_ID:-} || ${TERM:-} == xterm-kitty ) ]]; then
+            options+=('--vo=kitty,caca,tct')
+        else
+            options+=('--vo=caca,tct')
+        fi
+        options+=(--msg-level=statusline=no)
+    fi
 
-    #final
-    echo "" > /dev/tty
-    echo -e "  ${GOLD}▶ Launching player...${NC}" > /dev/tty
-    sleep 0.6
-
-    #play — let mpv use yt-dlp directly (avoids token expiration)
-    mpv \
-        --really-quiet \
-        --profile=fast \
-        --hwdec=auto \
-        --cache=yes \
-        --cache-secs=10 \
-        --ytdl-format="bestvideo[height<=1080]+bestaudio/best" \
-        --ytdl-raw-options="cookies-from-browser=firefox" \
-        "$page_url"
-
-    end_time=$(date +%s)
-    duration=$((end_time - start_time))
-
-    #failure
-    [ "$duration" -lt 5 ] && return 1
-
-    return 0
-}
-
-download_spinner() {
-    local pid=$1
-    local delay=0.1
-    local spinstr='|/-\'
-
-    while kill -0 "$pid" 2>/dev/null; do
-        for i in $(seq 0 3); do
-            printf "\r   ${GOLD}%s${NC} Downloading... " "${spinstr:$i:1}" > /dev/tty
-            sleep "$delay"
-        done
-    done
-    printf "\r" > /dev/tty
+    printf '%s%s%s\n' "$UI_ACCENT" 'Launching player…' "$UI_RESET"
+    "${player[@]}" "${options[@]}" -- "https://www.pornhub.com/view_video.php?viewkey=$viewkey"
 }
 
 download_video() {
-    viewkey="$1"
-    quality="$2"
-    page_url="https://www.pornhub.com/view_video.php?viewkey=$viewkey"
-    download_dir="$HOME/Videos/phub-cli"
+    local viewkey=$1 quality=$2 format
+    local download_dir=${PHUBCLI_DOWNLOAD_DIR:-$HOME/Videos/phub-cli}
+    local -a cookie_options=()
 
-    # Create download directory if it doesn't exist
-    mkdir -p "$download_dir"
-
-    # Set format based on quality selection
     case "$quality" in
-        1)
-            format="bestvideo+bestaudio/best"
-            quality_name="best"
-            ;;
-        2)
-            format="bestvideo[height<=720]+bestaudio/best[height<=720]"
-            quality_name="720p"
-            ;;
-        3)
-            format="bestvideo[height<=480]+bestaudio/best[height<=480]"
-            quality_name="480p"
-            ;;
-        4)
-            format="bestvideo[height<=360]+bestaudio/best[height<=360]"
-            quality_name="360p"
-            ;;
-        *)
-            format="bestvideo+bestaudio/best"
-            quality_name="best"
-            ;;
+        2) format='bestvideo[height<=720]+bestaudio/best[height<=720]' ;;
+        3) format='bestvideo[height<=480]+bestaudio/best[height<=480]' ;;
+        4) format='bestvideo[height<=360]+bestaudio/best[height<=360]' ;;
+        *) format='bestvideo+bestaudio/best' ;;
     esac
-
-    clear
-
-    messages=(
-        "📥 Initiating download sequence..."
-        "💾 Preparing storage containers..."
-        "🔒 Securing the goods..."
-        "📦 Packaging premium content..."
-        "🚀 Launching download protocol..."
-        "💿 Writing to disk with passion..."
-    )
-    pick1=${messages[RANDOM % ${#messages[@]}]}
-    pick2=${messages[RANDOM % ${#messages[@]}]}
-
-    echo "" > /dev/tty
-    echo -e "  ${HOT_PINK}$pick1${NC}" > /dev/tty
-    sleep 0.3
-    echo -e "  ${PINK}$pick2${NC}" > /dev/tty
-    echo "" > /dev/tty
-    echo -e "  ${GOLD}📺 Quality: $quality_name${NC}" > /dev/tty
-    echo -e "  ${DEEP_PINK}📁 Destination: $download_dir${NC}" > /dev/tty
-    echo "" > /dev/tty
-
-    # Download with yt-dlp
-    yt-dlp \
-        --cookies-from-browser=firefox \
-        -f "$format" \
-        -o "$download_dir/%(title)s.%(ext)s" \
-        --no-playlist \
-        --progress \
-        "$page_url" 2>&1 | tee /tmp/phub_download.$$ > /dev/tty
-
-    download_status=${PIPESTATUS[0]}
-
-    if [ "$download_status" -eq 0 ]; then
-        echo "" > /dev/tty
-        echo -e "  ${GOLD}✅ Download complete!${NC}" > /dev/tty
-        echo -e "  ${DEEP_PINK}📁 Saved to: $download_dir${NC}" > /dev/tty
-        sleep 1
-        return 0
-    else
-        echo "" > /dev/tty
-        echo -e "  ${RED}❌ Download failed.${NC}" > /dev/tty
-        echo -e "  ${ROSE}😞 Video might be unavailable or restricted.${NC}" > /dev/tty
-        sleep 2
-        return 1
+    if [[ -n ${PHUBCLI_COOKIES_FROM_BROWSER:-} ]]; then
+        cookie_options=(--cookies-from-browser "$PHUBCLI_COOKIES_FROM_BROWSER")
     fi
 
-    rm -f /tmp/phub_download.$$
+    mkdir -p -- "$download_dir" || return 1
+    printf '%s%s%s%s\n' "$UI_ACCENT" 'Downloading to ' "$UI_RESET" "$download_dir"
+    yt-dlp ${cookie_options[@]+"${cookie_options[@]}"} \
+        -f "$format" -P "$download_dir" -o '%(title)s.%(ext)s' \
+        --no-playlist --progress -- "https://www.pornhub.com/view_video.php?viewkey=$viewkey"
 }
 
 open_in_browser() {
-    viewkey="$1"
-    page_url="https://www.pornhub.com/view_video.php?viewkey=$viewkey"
+    local url="https://www.pornhub.com/view_video.php?viewkey=$1"
 
-    echo "" > /dev/tty
-    echo -e "  ${HOT_PINK}🌐 Opening in browser...${NC}" > /dev/tty
-
-    if command -v xdg-open >/dev/null; then
-        xdg-open "$page_url" 2>/dev/null &
+    if command -v termux-open-url >/dev/null; then
+        termux-open-url "$url"
+    elif command -v xdg-open >/dev/null; then
+        xdg-open "$url" &
     elif command -v open >/dev/null; then
-        open "$page_url" 2>/dev/null &
+        open "$url" &
     else
-        echo -e "  ${RED}❌ No browser opener found${NC}" > /dev/tty
-        sleep 2
+        printf '%s\n' 'No browser opener found.' >&2
         return 1
     fi
-
-    sleep 1
-    return 0
 }
+
+post_action() {
+    local selection
+    while :; do
+        clear
+        selection=$("$1") || exit 10
+        case "$selection" in
+            1) return 0 ;;
+            2) return 1 ;;
+            3) return 2 ;;
+            q|Q) clear; exit 10 ;;
+        esac
+    done
+}
+
+video_actions() {
+    local viewkey=$1 selection=${2:-} mode quality next
+    while :; do
+        clear
+        if [[ -z $selection ]]; then
+            selection=$(pre_play_menu) || exit 10
+        fi
+        case "$selection" in
+            1|4|5)
+                mode=window
+                [[ $selection == 4 ]] && mode=terminal
+                [[ $selection == 5 ]] && mode=text
+                while :; do
+                    clear
+                    if ! play_video "$viewkey" "$mode"; then
+                        pause_menu 'Playback failed. See the player output above.'
+                        return 0
+                    fi
+                    post_action post_play_menu
+                    next=$?
+                    case "$next" in
+                        1) return 0 ;;
+                        2) return 1 ;;
+                    esac
+                done
+                ;;
+            2)
+                while :; do
+                    clear
+                    quality=$(quality_menu) || exit 10
+                    case "$quality" in
+                        b|B) break ;;
+                        1|2|3|4)
+                            clear
+                            if ! download_video "$viewkey" "$quality"; then
+                                pause_menu 'Download failed. See the downloader output above.'
+                                return 0
+                            fi
+                            post_action post_download_menu
+                            next=$?
+                            case "$next" in
+                                1) return 0 ;;
+                                2) return 1 ;;
+                            esac
+                            ;;
+                    esac
+                done
+                ;;
+            3) open_in_browser "$viewkey" || pause_menu ;;
+            b|B) return 0 ;;
+        esac
+        selection=
+    done
+}
+
+# The browser runs each action in the foreground with the terminal restored.
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    source "$(dirname -- "$0")/ui.sh" || exit 1
+    video_actions "$@"
+fi

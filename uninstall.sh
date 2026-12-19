@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
 set -e
 
-echo "▶ Removing phub-cli..."
+install_prefix=${PHUBCLI_PREFIX:-${PREFIX:-/usr/local}}
+install_prefix=${install_prefix%/}
+if [[ $install_prefix != /* ]]; then
+    printf '%s\n' 'The install prefix must be an absolute path other than /.' >&2
+    exit 1
+fi
 
-sudo rm -f /usr/local/bin/phub-cli
-sudo rm -rf /usr/local/share/phub-cli
-
-echo "✅ phub-cli uninstalled"
+remove=(rm)
+if [[ $install_prefix == /usr/local && $EUID != 0 ]]; then
+    remove=(sudo rm)
+fi
+"${remove[@]}" -f -- "$install_prefix/bin/phub-cli"
+"${remove[@]}" -rf -- "$install_prefix/share/phub-cli"
+printf '%s\n' 'phub-cli uninstalled.'
